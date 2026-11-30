@@ -27,7 +27,6 @@ def config():
             pipeline_parallel_size=1,
         ),
         speculative_config=None,
-        use_v2_model_runner=True,
     )
 
 
@@ -63,14 +62,7 @@ def test_pull_alias_without_sparse_offload_remains_supported(settings):
     assert not resolve_config(cfg, settings).enabled
 
 
-def test_rejects_model_runner_v1():
-    cfg = config()
-    cfg.use_v2_model_runner = False
-    with pytest.raises(ValueError, match="ModelRunner V2"):
-        resolve_config(cfg, {"enabled": True})
-
-
-def test_accepts_v2_after_upstream_removes_runner_environment_entry(monkeypatch):
+def test_accepts_v2_only_upstream_without_runner_selection_fields(monkeypatch):
     monkeypatch.delitem(vllm.envs.environment_variables, "VLLM_USE_V2_MODEL_RUNNER", raising=False)
     resolved = resolve_config(config(), {"enabled": True})
     assert resolved.enabled and resolved.use_fused_copy_sfa
@@ -129,6 +121,5 @@ def test_existing_sfa_configuration_is_unchanged(connector):
     cfg.kv_transfer_config.kv_connector = connector
     cfg.kv_transfer_config.kv_load_failure_policy = "recompute"
     cfg.speculative_config = SimpleNamespace(method="dspark", num_speculative_tokens=1)
-    cfg.use_v2_model_runner = True
     resolved = resolve_config(cfg, {"enabled": True})
     assert resolved.enabled

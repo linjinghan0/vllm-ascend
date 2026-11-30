@@ -40,7 +40,6 @@ def test_unified_entry_selects_exactly_one_implementation_before_initialization(
             prefill_context_parallel_size=1, decode_context_parallel_size=1, pipeline_parallel_size=1
         ),
         speculative_config=None,
-        use_v2_model_runner=True,
     )
     monkeypatch.setattr(ascend_config, "is_950", lambda: False)
 
@@ -150,11 +149,10 @@ def test_v2_sparse_pull_constructs_only_the_specialized_component(monkeypatch, r
 @pytest.mark.parametrize("role", [KVConnectorRole.WORKER, KVConnectorRole.SCHEDULER])
 @pytest.mark.parametrize(
     "invalid,match",
-    [("runner", "ModelRunner V2"), ("overlap", "LIM"), ("dspark", "DSpark"), ("recompute", "failure_policy")],
+    [("overlap", "LIM"), ("dspark", "DSpark"), ("recompute", "failure_policy")],
 )
 def test_invalid_sparse_combination_fails_before_component_construction(monkeypatch, role, invalid, match):
     config = make_config()
-    config.use_v2_model_runner = invalid != "runner"
     config.speculative_config = SimpleNamespace(method="dspark") if invalid == "dspark" else None
     config.kv_transfer_config.kv_load_failure_policy = "recompute" if invalid == "recompute" else "fail"
     sparse = SimpleNamespace(enabled=True, use_fused_overlap=invalid == "overlap")

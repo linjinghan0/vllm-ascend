@@ -30,8 +30,7 @@ def validate_mooncake_sfa_config(vllm_config: VllmConfig, sparse_config: SparseK
         raise ValueError("Mooncake SFA KV offload requires kv_connector='MooncakeConnectorV2'")
     if connector != "MooncakeConnectorV2":
         return
-    if not vllm_config.use_v2_model_runner:
-        raise ValueError("Mooncake SFA KV offload requires ModelRunner V2")
+    # Ascend always constructs Model Runner V2; current vLLM has no runner toggle.
     if sparse_config.use_fused_overlap:
         raise ValueError("Mooncake SFA KV offload currently requires LIM + Copy-SFA")
     speculative = getattr(vllm_config, "speculative_config", None)
