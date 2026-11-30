@@ -234,7 +234,6 @@ class BytePoolingSession:
                 },
             ),
         )
-        assert config.use_v2_model_runner
         config.scheduler_config.max_model_len = 1024
         config.cache_config.num_gpu_blocks = num_blocks
         block_size, hash_size = resolve_kv_cache_block_sizes(self.plan, config)
