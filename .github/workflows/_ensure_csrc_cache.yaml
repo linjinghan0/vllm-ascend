@@ -139,7 +139,7 @@ jobs:
           fi
           git fetch "$BASE_REMOTE" "$BASE_REF"
           git cat-file -e "${BASE_SHA}^{commit}"
-          git rebase "$BASE_SHA"
+          bash .github/workflows/scripts/rebase_source_snapshot.sh "$BASE_SHA"
 
       - name: Calculate csrc hash
         id: hash

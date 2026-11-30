@@ -170,7 +170,7 @@ jobs:
             BASE_SHA=$(git rev-parse FETCH_HEAD)
           fi
           git cat-file -e "${BASE_SHA}^{commit}"
-          git rebase "$BASE_SHA"
+          bash .github/workflows/scripts/rebase_source_snapshot.sh "$BASE_SHA"
           git submodule sync --recursive
           git submodule update --init --recursive
 
