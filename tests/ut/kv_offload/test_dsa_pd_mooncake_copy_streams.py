@@ -81,7 +81,7 @@ def test_partial_submission_failure_drains_banks_and_allows_retry(monkeypatch, f
 
     def fail_once(_index):
         nonlocal failed
-        if not failed:
+        if not failed and (failure != "record" or _index == 0):
             failed = True
             raise RuntimeError("injected landing failure")
 
@@ -92,6 +92,8 @@ def test_partial_submission_failure_drains_banks_and_allows_retry(monkeypatch, f
     with pytest.raises(RuntimeError, match="injected landing failure"):
         case.reader.batch_transfer_sync_read(*case.args, **case.kwargs)
     case.runtime.assert_drained()
+    if failure == "record":
+        assert case.reader._dsa_pd_mooncake_staging_banks[0].completion_event is None
     assert case.reader.batch_transfer_sync_read(*case.args, **case.kwargs) == 0
     assert_bytes(case)
     case.runtime.assert_drained()

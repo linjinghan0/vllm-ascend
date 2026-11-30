@@ -17,7 +17,7 @@ def test_address_paths_preserve_order_and_existing_output(groups, carry_targets)
     marker = object()
     targets = [marker] if carry_targets else None
     if carry_targets:
-        MooncakeSFAPullRecvingThread._append_block_transfer_addresses(
+        MooncakeSFAPullRecvingThread._append_sfa_block_transfer_addresses(
             local, remote, 1000, 2000, 128, 256, 64, src, dst, lengths, 7, 9, targets, marker
         )
     else:
@@ -44,7 +44,7 @@ def test_sfa_addresses_keep_python_integer_precision_and_signed_offsets(groups):
     src: list[int] = []
     dst: list[int] = []
     lengths: list[int] = []
-    MooncakeSFAPullRecvingThread._append_block_transfer_addresses(
+    MooncakeSFAPullRecvingThread._append_sfa_block_transfer_addresses(
         local, remote, base, base + 3, 7, 11, 5, src, dst, lengths, -9, -13
     )
     assert src == [base + (i + 1) * 7 - 9 for i in range(groups)]
@@ -59,7 +59,7 @@ def test_sfa_mismatched_group_counts_keep_zip_truncation(counts):
     src: list[int] = []
     dst: list[int] = []
     lengths: list[int] = []
-    MooncakeSFAPullRecvingThread._append_block_transfer_addresses(local, remote, 10, 20, 3, 5, 7, src, dst, lengths)
+    MooncakeSFAPullRecvingThread._append_sfa_block_transfer_addresses(local, remote, 10, 20, 3, 5, 7, src, dst, lengths)
     count = min(counts)
     assert src == [10 + 3 * i for i in range(count)]
     assert dst == [20 + 5 * i for i in range(count)]
@@ -71,5 +71,7 @@ def test_sfa_nonpositive_transfer_length_does_not_append(length):
     src: list[int] = []
     dst: list[int] = []
     sizes: list[int] = []
-    MooncakeSFAPullRecvingThread._append_block_transfer_addresses([[0]], [[0]], 10, 20, 3, 5, length, src, dst, sizes)
+    MooncakeSFAPullRecvingThread._append_sfa_block_transfer_addresses(
+        [[0]], [[0]], 10, 20, 3, 5, length, src, dst, sizes
+    )
     assert not src and not dst and not sizes

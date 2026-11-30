@@ -570,6 +570,9 @@ class AscendModelState(DefaultModelState):
                 lim_cache_histories=histories,
                 generations=pool_generations.np if pool_generations is not None else None,
             )
+            # Mooncake SFA may need extra hot-row/tail setup on first decode.
+            # Prepare before attention metadata; complete the handoff below only after
+            # metadata and required copy calls succeed, before delayed D2H.
             if not offload_dummy and has_kv_transfer_group():
                 prepare = getattr(get_kv_transfer_group(), "prepare_copy_sfa_decode", None)
                 if prepare is not None:

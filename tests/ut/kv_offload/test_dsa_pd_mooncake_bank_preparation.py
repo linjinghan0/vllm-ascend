@@ -44,12 +44,15 @@ class DelayedLanding:
         runtime = self
 
         class Event:
+            waits = 0
+
             def record(self, stream):
                 self.stream = stream
                 self.tasks = tuple(runtime.pending[id(stream)])
                 runtime.events.append(self)
 
             def synchronize(self):
+                self.waits += 1
                 assert reader._dsa_pd_mooncake_staging_lock.locked()
                 for task in self.tasks:
                     if task in runtime.pending[id(self.stream)]:
@@ -89,67 +92,89 @@ class DelayedLanding:
         reader.host_kv.manager.copy_sfa_kv = submit
 
 
-@pytest.mark.parametrize("banks,window", [(1, 1), (1, 4), (2, 4), (4, 4), (4, 5), (8, 4)])
-@pytest.mark.parametrize("page_offset", [0, 17, ALIGNMENT - 1])
+@pytest.mark.parametrize(
+    "banks,window,chunk_units,page_offset,partial",
+    [
+        (banks, window, 1, offset, False)
+        for banks, window in [(1, 1), (1, 4), (2, 4), (4, 4), (4, 5), (8, 4)]
+        for offset in [0, 17, ALIGNMENT - 1]
+    ]
+    + [(banks, 4, units, offset, True) for banks in [1, 2] for units in [1, 2] for offset in [0, 1, ALIGNMENT - 1]],
+)
 @pytest.mark.parametrize("metadata", [False, True])
-def test_serial_bank_batches_preserve_bytes_with_delayed_events(monkeypatch, banks, window, page_offset, metadata):
-    length = (2 * window + 1) * ALIGNMENT + 31
+def test_serial_bank_batches_preserve_bytes_with_delayed_events(
+    monkeypatch, banks, window, chunk_units, page_offset, partial, metadata
+):
+    chunk = chunk_units * ALIGNMENT
+    length = 2 * chunk + 17 if partial else (2 * window + 1) * chunk + 31
     storage = torch.empty(length + 2 * ALIGNMENT, dtype=torch.uint8)
     offset = (-storage.data_ptr()) % ALIGNMENT + page_offset
     source = storage[offset : offset + length]
     source.random_(0, 255)
     host_storage = torch.full((length + 26,), 251, dtype=torch.uint8)
     host = host_storage[13:-13]
-    direct = torch.zeros(8, dtype=torch.uint8)
-    registry.register_offloaded_tensor(host)
+    direct = torch.zeros(16, dtype=torch.uint8)
+    direct_source = torch.full_like(direct, 7)
+    registered_host = host_storage if partial else host
+    registry.register_offloaded_tensor(registered_host)
     reader = make_reader(MagicMock(), pipeline=True, window=window, kv_registry=registry)
+    reader.block_len_per_addr = [[chunk]]
+    reader._dsa_pd_mooncake_staging_tensor = torch.empty(window * chunk, dtype=torch.uint8)
+    reader._dsa_pd_mooncake_staging_bytes = window * chunk
     reader._staging_bank_count = banks
     reader._landing_streams = [MagicMock() for _ in range(banks)]
     reader._landing_stream = reader._landing_streams[0]
     runtime = DelayedLanding(monkeypatch, reader)
     caller = threading.get_ident()
     reads = []
+    staging_ptr = reader._dsa_pd_mooncake_staging_tensor.data_ptr()
 
     def read(_session, local, remote, lengths):
         assert threading.get_ident() == caller and reader._dsa_pd_mooncake_staging_lock.locked()
         reads.append(tuple(zip(local, remote, lengths)))
         for dst, src, size in reads[-1]:
+            if dst != direct.data_ptr():
+                # Preserve the old pre-copy bounds/alignment guards before touching raw memory.
+                assert (dst - staging_ptr) % chunk == src % ALIGNMENT
+                assert (dst - staging_ptr) % chunk + size <= chunk
+                assert staging_ptr <= dst and dst + size <= staging_ptr + window * chunk
             ctypes.memmove(dst, src, size)
         return 0
 
     reader.engine.batch_transfer_sync_read.side_effect = read
     kwargs = {}
     if metadata:
-        table = registry.create_transfer_targets([[host], [direct]])
+        table = registry.create_transfer_targets([[registered_host], [direct]])
         kwargs["transfer_targets"] = [table[0][0], table[1][0]]
     assert (
         reader.batch_transfer_sync_read(
             "peer",
             [host.data_ptr(), direct.data_ptr()],
-            [source.data_ptr(), source.data_ptr()],
-            [length, 8],
+            [source.data_ptr(), direct_source.data_ptr()],
+            [length, direct.numel()],
             "request",
             **kwargs,
         )
         == 0
     )
-    assert torch.equal(host, source) and torch.equal(direct, source[:8])
+    assert torch.equal(host, source) and torch.equal(direct, direct_source)
     assert torch.all(host_storage[:13] == 251) and torch.all(host_storage[-13:] == 251)
-    assert reads[0] == ((direct.data_ptr(), source.data_ptr(), 8),)
+    assert reads[0] == ((direct.data_ptr(), direct_source.data_ptr(), direct.numel()),)
     pieces = [entry for batch in reads[1:] for entry in batch]
     assert [src for _, src, _ in pieces] == [
         source.data_ptr() + sum(p[2] for p in pieces[:i]) for i in range(len(pieces))
     ]
     assert sum(p[2] for p in pieces) == length
+    assert len(pieces) == (length + page_offset + chunk - 1) // chunk
     contexts = reader._dsa_pd_mooncake_staging_banks
     expected_banks = min(banks, window) if window >= 2 else 1
     assert len(contexts) == expected_banks
     for index, batch in enumerate(reads[1:]):
         bank = contexts[index % expected_banks]
         for position, (dst, src, size) in enumerate(batch):
-            slot_start = (bank.slot_base + position) * ALIGNMENT
+            slot_start = (bank.slot_base + position) * chunk
             assert dst == reader._dsa_pd_mooncake_staging_tensor.data_ptr() + slot_start + src % ALIGNMENT
-            assert dst + size <= reader._dsa_pd_mooncake_staging_tensor.data_ptr() + slot_start + ALIGNMENT
+            assert dst + size <= reader._dsa_pd_mooncake_staging_tensor.data_ptr() + slot_start + chunk
     assert all(not bank.completion_pending for bank in contexts)
     assert all(not bank.inflight_owners for bank in contexts)
     assert all(not pending for pending in runtime.pending.values())
@@ -291,12 +316,16 @@ def test_staging_growth_cannot_drop_an_allocation_that_failed_to_drain(monkeypat
     allocate.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["negative", "read_exception", "copy_exception", "event_record"])
-def test_bank_failure_drains_submitted_bytes_before_unlock(monkeypatch, failure):
+@pytest.mark.parametrize("window", [2, 4])
+@pytest.mark.parametrize("metadata", [False, True])
+@pytest.mark.parametrize(
+    "failure", ["negative", "read_exception", "copy_before_submit", "copy_exception", "event_record"]
+)
+def test_bank_failure_drains_submitted_bytes_before_unlock(monkeypatch, failure, metadata, window):
     source = torch.full((8 * ALIGNMENT,), 19, dtype=torch.uint8)
     host = torch.zeros_like(source)
     registry.register_offloaded_tensor(host)
-    reader = make_reader(MagicMock(), pipeline=True, window=4, kv_registry=registry)
+    reader = make_reader(MagicMock(), pipeline=True, window=window, kv_registry=registry)
     runtime = DelayedLanding(monkeypatch, reader)
     reads = 0
 
@@ -312,10 +341,12 @@ def test_bank_failure_drains_submitted_bytes_before_unlock(monkeypatch, failure)
         return 0
 
     reader.engine.batch_transfer_sync_read.side_effect = read
-    if failure == "copy_exception":
+    if failure in ("copy_before_submit", "copy_exception"):
         original = reader.host_kv.manager.copy_sfa_kv
 
         def copy(*args, **kwargs):
+            if reads == 2 and failure == "copy_before_submit":
+                raise RuntimeError("copy failed before submission")
             original(*args, **kwargs)
             if reads == 2:
                 raise RuntimeError("copy failed")
@@ -337,13 +368,23 @@ def test_bank_failure_drains_submitted_bytes_before_unlock(monkeypatch, failure)
             return event
 
         monkeypatch.setattr(torch.npu, "Event", make_broken_event)
+    kwargs = {}
+    if metadata:
+        kwargs["transfer_targets"] = registry.create_transfer_targets([[host]])[0]
+        resolve = registry.resolve_offloaded_tensor
+        monkeypatch.setattr(reader.host_kv, "contains", lambda ptr, size=1: resolve(ptr, size) is not None)
+        for name in ["resolve_offloaded_tensor", "resolve_offloaded_byte_tensor", "get_register_location"]:
+            monkeypatch.setattr(registry, name, MagicMock(side_effect=AssertionError("per-address registry query")))
     args = ("peer", [host.data_ptr()], [source.data_ptr()], [host.numel()], "request")
     if failure == "negative":
-        assert reader.batch_transfer_sync_read(*args) == -7
+        assert reader.batch_transfer_sync_read(*args, **kwargs) == -7
     else:
         with pytest.raises(RuntimeError, match="failed"):
-            reader.batch_transfer_sync_read(*args)
+            reader.batch_transfer_sync_read(*args, **kwargs)
     assert reads == 2
+    assert runtime.events[0].waits == 1
+    if failure in ("copy_before_submit", "copy_exception"):
+        reader._landing_streams[1].synchronize.assert_called_once()
     assert all(not pending for pending in runtime.pending.values())
     assert all(not bank.completion_pending for bank in reader._dsa_pd_mooncake_staging_banks)
     assert all(not bank.inflight_owners for bank in reader._dsa_pd_mooncake_staging_banks)

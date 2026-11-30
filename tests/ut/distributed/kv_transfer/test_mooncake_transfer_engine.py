@@ -365,3 +365,42 @@ class TestGlobalTE(unittest.TestCase):
             [call(0x1000, 128), call(0x2000, 256), call(0x1000, 128), call(0x2000, 256), call(0x2000, 256)],
         )
         self.assertEqual(global_te._unregistered_ptrs, set())
+
+    def test_same_ptr_size_pair_is_registered_once(self):
+        backend = self.global_te_cls()
+        backend.transfer_engine = MagicMock()
+        backend.transfer_engine.register_memory.return_value = 0
+
+        backend.register_buffer([0x1000, 0x2000], [64, 128])
+        backend.register_buffer([0x1000, 0x2000, 0x3000], [64, 128, 256])
+
+        self.assertEqual(
+            backend.transfer_engine.register_memory.call_args_list,
+            [
+                unittest.mock.call(0x1000, 64),
+                unittest.mock.call(0x2000, 128),
+                unittest.mock.call(0x3000, 256),
+            ],
+        )
+        self.assertEqual(backend.registered_buffers, [(0x1000, 64), (0x2000, 128), (0x3000, 256)])
+        self.assertEqual(backend._unregistered_ptrs, set())
+
+    def test_failed_registration_is_not_cached(self):
+        backend = self.global_te_cls()
+        backend.transfer_engine = MagicMock()
+        backend.transfer_engine.register_memory.return_value = -1
+
+        with self.assertRaisesRegex(RuntimeError, "registration failed"):
+            backend.register_buffer([0x1000], [64])
+
+        backend.transfer_engine.register_memory.return_value = 0
+        backend.register_buffer([0x1000], [64])
+
+        # the failed pair was not memoized: the retry reaches the engine again
+        self.assertEqual(
+            backend.transfer_engine.register_memory.call_args_list,
+            [
+                unittest.mock.call(0x1000, 64),
+                unittest.mock.call(0x1000, 64),
+            ],
+        )

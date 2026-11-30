@@ -168,7 +168,7 @@ class MooncakeSFAPullRecvingThread(MooncakePullRecvingThread):
         return get_block_groups
 
     @staticmethod
-    def _append_block_transfer_addresses(
+    def _append_sfa_block_transfer_addresses(
         local_block_groups: list[list[int]],
         remote_block_groups: list[list[int]],
         local_base_addr: int,
@@ -246,7 +246,7 @@ class MooncakeSFAPullRecvingThread(MooncakePullRecvingThread):
         # Resolve policy once per spec; per-range address construction stays direct.
         get_block_groups = self._make_block_group_builder(block_ids_by_request)
         target_views = self._get_transfer_target_views() if transfer_targets is not None else None
-        append_addresses = self._append_block_transfer_addresses
+        append_addresses = self._append_sfa_block_transfer_addresses
 
         remote_tp_metadata = remote_metadata.metadata_by_pcp_rank[remote_pcp_rank].metadata_by_tp_rank[remote_tp_rank]
         transfer_whole_block = is_circular_kv_cache_spec(spec) or isinstance(

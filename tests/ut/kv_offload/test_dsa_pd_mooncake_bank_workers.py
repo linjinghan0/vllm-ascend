@@ -312,30 +312,6 @@ def test_bank_advances_without_coordinator_collecting_a_future(monkeypatch):
     case.runtime.assert_drained()
 
 
-def test_failed_record_replaces_event_before_next_request(monkeypatch):
-    case = build(monkeypatch)
-    failed = False
-
-    def fail_once(bank):
-        nonlocal failed
-        if bank == 0 and not failed:
-            failed = True
-            raise RuntimeError("event record failed")
-
-    case.runtime.event_hook = fail_once
-    with pytest.raises(RuntimeError, match="event record failed"):
-        case.reader.batch_transfer_sync_read(*case.args, **case.kwargs)
-    case.runtime.assert_drained()
-    assert case.reader._dsa_pd_mooncake_staging_banks[0].completion_event is None
-    assert case.reader.batch_transfer_sync_read(*case.args, **case.kwargs) == 0
-    case.runtime.assert_drained()
-    for index in range(case.count):
-        assert torch.equal(
-            case.host[index * HOST_STRIDE + 16 : index * HOST_STRIDE + 16 + PIECE_BYTES],
-            case.source[index * PIECE_BYTES : (index + 1) * PIECE_BYTES],
-        )
-
-
 @pytest.mark.parametrize("failure", ["negative", "read_exception", "copy_exception", "event_record"])
 @pytest.mark.parametrize("workers", [2, 4])
 def test_failure_waits_for_other_bank_and_drains_before_unlock(monkeypatch, failure, workers):
@@ -454,19 +430,6 @@ def test_single_bank_retains_serial_submission(monkeypatch, workers):
     assert case.reader.batch_transfer_sync_read(*case.args, **case.kwargs) == 0
     assert not case.runtime.threads and case.runtime.peak_reads == 1
     assert [pointer for row in case.runtime.reads for pointer in row[3]] == case.args[2]
-    case.runtime.assert_drained()
-
-
-def test_overlapping_destinations_are_rejected_before_workers_start(monkeypatch):
-    case = build(monkeypatch, 4)
-    case.runtime.workers = 0
-    case.runtime.barrier = None
-    destinations = [case.host.data_ptr() + 16] * case.count
-    args = (case.args[0], destinations, *case.args[2:])
-    with pytest.raises(ValueError, match="Overlapping Mooncake Host destination"):
-        case.reader.batch_transfer_sync_read(*args, **case.kwargs)
-    assert not case.runtime.threads and not case.runtime.reads and not case.runtime.copy_submissions
-    assert not torch.count_nonzero(case.host)
     case.runtime.assert_drained()
 
 

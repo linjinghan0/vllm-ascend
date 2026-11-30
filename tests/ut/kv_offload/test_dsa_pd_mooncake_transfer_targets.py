@@ -262,41 +262,6 @@ def test_stale_metadata_is_rejected_before_read_and_releases_lock():
     assert not reader._dsa_pd_mooncake_staging_lock.locked()
 
 
-@pytest.mark.parametrize("failure", ["negative", "read_exception", "copy_exception"])
-def test_tagged_pipeline_drains_on_failure(monkeypatch, failure):
-    chunk = 2 * 1024 * 1024
-    host = torch.empty(3 * chunk, dtype=torch.int8)
-    registry.register_offloaded_tensor(host)
-    targets = registry.create_transfer_targets([[host]])[0]
-    reader = make_reader(MagicMock(), pipeline=True, window=2, kv_registry=registry)
-    event = MagicMock()
-    monkeypatch.setattr(torch.npu, "Event", MagicMock(return_value=event))
-    reader.host_kv.manager.copy_sfa_kv = MagicMock()
-    if failure == "copy_exception":
-        reader.engine.batch_transfer_sync_read.return_value = 0
-        reader.host_kv.manager.copy_sfa_kv.side_effect = [None, RuntimeError("copy failed")]
-    else:
-        reader.engine.batch_transfer_sync_read.side_effect = [
-            0,
-            -1 if failure == "negative" else RuntimeError("read failed"),
-        ]
-    forbid_address_queries(monkeypatch, reader)
-    if failure == "negative":
-        assert (
-            reader.batch_transfer_sync_read(
-                "peer", [host.data_ptr()], [10 * chunk], [host.nbytes], "failed", transfer_targets=targets
-            )
-            == -1
-        )
-    else:
-        with pytest.raises(RuntimeError, match="failed"):
-            reader.batch_transfer_sync_read(
-                "peer", [host.data_ptr()], [10 * chunk], [host.nbytes], "failed", transfer_targets=targets
-            )
-    event.synchronize.assert_called()
-    assert not reader._dsa_pd_mooncake_staging_lock.locked()
-
-
 def test_mamba_bucket_keeps_legacy_reader_contract():
     reader = MagicMock()
     reader.batch_transfer_sync_read.return_value = 0

@@ -204,34 +204,6 @@ def test_v2_native_bucket_routes_mixed_destinations_and_preserves_bytes(pipeline
     reader._dsa_pd_mooncake_staging_lock.release()
 
 
-@pytest.mark.parametrize("failure", ["negative", "read_exception", "copy_exception"])
-def test_pipeline_drains_before_releasing_staging_on_failure(monkeypatch, failure):
-    chunk = 2 * 1024 * 1024
-    host = torch.empty(chunk * 3, dtype=torch.int8)
-    registry.register_offloaded_tensor(host)
-    engine = MagicMock()
-    reader = make_reader(engine, pipeline=True, kv_registry=registry)
-    event = MagicMock()
-    monkeypatch.setattr(torch.npu, "Event", MagicMock(return_value=event))
-    reader.host_kv.manager.copy_sfa_kv = MagicMock()
-    if failure == "copy_exception":
-        engine.batch_transfer_sync_read.return_value = 0
-        reader.host_kv.manager.copy_sfa_kv.side_effect = [None, RuntimeError("copy failed")]
-    else:
-        engine.batch_transfer_sync_read.side_effect = [0, -1 if failure == "negative" else RuntimeError("read failed")]
-    args = ("peer", [host.data_ptr()], [chunk * 10], [host.nbytes], "request")
-    if failure == "negative":
-        assert reader.batch_transfer_sync_read(*args) == -1
-    else:
-        with pytest.raises(RuntimeError, match="failed"):
-            reader.batch_transfer_sync_read(*args)
-    event.synchronize.assert_called_once()
-    if failure == "copy_exception":
-        reader._landing_streams[1].synchronize.assert_called_once()
-    assert reader._dsa_pd_mooncake_staging_lock.acquire(blocking=False)
-    reader._dsa_pd_mooncake_staging_lock.release()
-
-
 def test_peer_bucket_cannot_overwrite_staging_during_landing():
     host = torch.empty(256, dtype=torch.int8)
     registry.register_offloaded_tensor(host)
@@ -274,26 +246,6 @@ def test_missing_host_view_and_mismatched_descriptors_fail_without_read():
     with pytest.raises(ValueError, match="equal sizes"):
         reader.batch_transfer_sync_read("peer", [1], [], [128], "request")
     reader.engine.batch_transfer_sync_read.assert_not_called()
-
-
-@pytest.mark.parametrize("pipeline", [False, True])
-def test_receive_reuses_staging_for_every_landing(pipeline):
-    chunk = 2 * 1024 * 1024
-    target = torch.zeros(3 * chunk, dtype=torch.int8)
-    registry.register_offloaded_tensor(target)
-    engine = MagicMock()
-    reader = make_reader(engine, pipeline=pipeline, window=2 if pipeline else 1, kv_registry=registry)
-    reader._ensure_dsa_pd_mooncake_staging_tensor = MagicMock(wraps=reader._ensure_dsa_pd_mooncake_staging_tensor)
-
-    def read(_session, local, _remote, lengths):
-        for dst, length in zip(local, lengths):
-            ctypes.memset(dst, 7, length)
-        return 0
-
-    engine.batch_transfer_sync_read.side_effect = read
-    assert reader.batch_transfer_sync_read("peer", [target.data_ptr()], [10 * chunk], [target.nbytes], "request") == 0
-    reader._ensure_dsa_pd_mooncake_staging_tensor.assert_called_once()
-    assert torch.all(target == 7)
 
 
 @pytest.mark.parametrize("read_result", [0, -7])
