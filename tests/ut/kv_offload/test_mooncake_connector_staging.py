@@ -18,7 +18,7 @@ def test_single_bank_reuses_staging_and_waits_once_per_batch(monkeypatch, window
     host = torch.empty(3 * CHUNK, dtype=torch.int8)
     reader.kv_registry.register_offloaded_tensor(host)
     staging = reader._dsa_pd_mooncake_staging_tensor
-    copies = []
+    copies: list[tuple[int, int, int]] = []
 
     def copy(src, dst, lengths, count):
         copies.extend(zip(dst.tolist(), lengths.tolist(), (src - staging.data_ptr()).tolist()))
@@ -90,7 +90,8 @@ def test_multibank_waits_before_reuse_and_drains_on_own_stream(monkeypatch, bank
     reader._landing_streams = [MagicMock() for _ in range(banks)]
     host = torch.empty(chunks * CHUNK, dtype=torch.int8)
     reader.kv_registry.register_offloaded_tensor(host)
-    trace, copies = [], []
+    trace: list[str] = []
+    copies: list[tuple[int, int, int]] = []
     events = [MagicMock() for _ in range(banks)]
     for index, event in enumerate(events):
         event.record.side_effect = lambda *_, index=index: trace.append(f"rec{index}")
@@ -106,7 +107,12 @@ def test_multibank_waits_before_reuse_and_drains_on_own_stream(monkeypatch, bank
         )
 
     reader.host_kv.manager.copy_sfa_kv = copy
-    reader.engine.batch_transfer_sync_read.side_effect = lambda *_: trace.append("read") or 0
+
+    def read(*_):
+        trace.append("read")
+        return 0
+
+    reader.engine.batch_transfer_sync_read.side_effect = read
     with patch("vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake_sfa.staging.global_te.register_buffer") as register:
         assert reader.batch_transfer_sync_read("peer", [host.data_ptr()], [0xA00000], [host.nbytes], "r") == 0
     # Fresh banks start without waiting; reuse waits first; final drain visits every bank.

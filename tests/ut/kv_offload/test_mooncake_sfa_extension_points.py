@@ -330,7 +330,7 @@ def test_sfa_request_completion_does_not_wait_for_an_unrelated_failed_landing(mo
         landing()
 
     class Transfers(ThreadPoolExecutor):
-        def submit(self, fn, *args, **kwargs):
+        def submit(self, fn, /, *args, **kwargs):
             if failure == "submit" and args[0] == 1 and "a" in fn.keywords["requests"]:
                 raise RuntimeError("second bucket submission failed")
             return super().submit(fn, *args, **kwargs)
