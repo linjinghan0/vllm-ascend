@@ -51,7 +51,7 @@ on:
         type: string
         required: false
         default: ''
-        description: 'Fixed base commit to rebase onto before building.'
+        description: 'Fixed base commit to include before building.'
       continue_on_error:
         type: boolean
         required: false
@@ -122,7 +122,7 @@ jobs:
           yum install -y git zstd
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Rebase on ${{ inputs.base_ref }} snapshot
+      - name: Prepare source with ${{ inputs.base_ref }} snapshot
         if: inputs.base_sha != ''
         env:
           SOURCE_REPOSITORY: ${{ inputs.repository || github.repository }}
@@ -130,7 +130,7 @@ jobs:
           BASE_REF: ${{ inputs.base_ref }}
           BASE_SHA: ${{ inputs.base_sha }}
         run: |
-          # Build from the same rebased snapshot used to calculate the cache key
+          # Build from the same source snapshot used to calculate the cache key
           # and later consumed by tests. This also includes csrc updates that
           # landed on the base branch after the source branch was created.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -152,14 +152,14 @@ jobs:
           fi
           git fetch "$BASE_REMOTE" "$BASE_REF"
           git cat-file -e "${BASE_SHA}^{commit}"
-          bash .github/workflows/scripts/rebase_source_snapshot.sh "$BASE_SHA"
+          bash .github/workflows/scripts/prepare_source_snapshot.sh "$BASE_SHA"
 
       - name: Update submodules
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           cd "$GITHUB_WORKSPACE"
-          # A rebase can change submodule pointers; refresh them so cached
-          # artifacts are built from the complete rebased source snapshot.
+          # A merge can change submodule pointers; refresh them so cached
+          # artifacts are built from the complete source snapshot.
           git submodule sync --recursive
           git submodule update --init --recursive
 

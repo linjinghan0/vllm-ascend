@@ -47,7 +47,7 @@ on:
         type: string
         required: false
         default: ''
-        description: 'Fixed base commit to rebase onto.'
+        description: 'Fixed base commit to include in the source snapshot.'
     secrets:
       HW_OBS_AK:
         required: false
@@ -108,7 +108,7 @@ jobs:
             .github/workflows/scripts/resolve_csrc_cache_targets.py
           sparse-checkout-cone-mode: false
 
-      - name: Rebase on ${{ inputs.base_ref }} snapshot
+      - name: Prepare source with ${{ inputs.base_ref }} snapshot
         if: inputs.base_sha != ''
         env:
           SOURCE_REPOSITORY: ${{ inputs.repository || github.repository }}
@@ -139,7 +139,7 @@ jobs:
           fi
           git fetch "$BASE_REMOTE" "$BASE_REF"
           git cat-file -e "${BASE_SHA}^{commit}"
-          bash .github/workflows/scripts/rebase_source_snapshot.sh "$BASE_SHA"
+          bash .github/workflows/scripts/prepare_source_snapshot.sh "$BASE_SHA"
 
       - name: Calculate csrc hash
         id: hash

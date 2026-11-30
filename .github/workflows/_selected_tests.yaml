@@ -41,12 +41,12 @@ on:
         type: string
         required: false
         default: 'main'
-        description: 'The base branch to rebase onto (e.g. main, v0.8.x).'
+        description: 'The base branch to include (e.g. main, v0.8.x).'
       base_sha:
         type: string
         required: false
         default: ''
-        description: 'The fixed base commit to rebase onto.'
+        description: 'The fixed base commit to include.'
       upload_timing:
         type: boolean
         required: false
@@ -155,7 +155,7 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Rebase on ${{ inputs.base_ref }} snapshot
+      - name: Prepare source with ${{ inputs.base_ref }} snapshot
         env:
           BASE_REF: ${{ inputs.base_ref }}
           FIXED_BASE_SHA: ${{ inputs.base_sha }}
@@ -170,7 +170,7 @@ jobs:
             BASE_SHA=$(git rev-parse FETCH_HEAD)
           fi
           git cat-file -e "${BASE_SHA}^{commit}"
-          bash .github/workflows/scripts/rebase_source_snapshot.sh "$BASE_SHA"
+          bash .github/workflows/scripts/prepare_source_snapshot.sh "$BASE_SHA"
           git submodule sync --recursive
           git submodule update --init --recursive
 

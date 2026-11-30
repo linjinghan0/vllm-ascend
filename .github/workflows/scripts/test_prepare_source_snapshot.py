@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).with_name("rebase_source_snapshot.sh")
+SCRIPT = Path(__file__).with_name("prepare_source_snapshot.sh")
 GIT = shutil.which("git") or "git"
 BASH = str(Path(GIT).parents[1] / "bin/bash.exe") if os.name == "nt" else shutil.which("bash") or "bash"
 
@@ -56,7 +56,7 @@ def test_preserves_merge_resolution_that_plain_rebase_cannot_replay(repo):
     assert (repo / "shared.txt").read_text() == "resolved\n"
 
 
-def test_rebases_a_branch_that_does_not_contain_the_base(repo):
+def test_merges_a_branch_that_does_not_contain_the_base(repo):
     git(repo, "checkout", "-b", "feature")
     old_head = commit(repo, "feature.txt", "feature\n")
     git(repo, "checkout", "main")
@@ -65,12 +65,33 @@ def test_rebases_a_branch_that_does_not_contain_the_base(repo):
     result = prepare(repo, base)
     assert result.returncode == 0, result.stderr
     assert git(repo, "rev-parse", "HEAD").stdout.strip() != old_head
-    assert git(repo, "rev-parse", "HEAD^").stdout.strip() == base
+    git(repo, "merge-base", "--is-ancestor", old_head, "HEAD")
+    git(repo, "merge-base", "--is-ancestor", base, "HEAD")
     assert (repo / "feature.txt").read_text() == "feature\n"
     assert (repo / "upstream.txt").read_text() == "upstream\n"
 
 
-def test_unresolved_rebase_conflict_still_fails(repo):
+def test_preserves_resolutions_when_base_advances_after_an_earlier_merge(repo):
+    git(repo, "checkout", "-b", "feature")
+    commit(repo, "shared.txt", "feature\n")
+    git(repo, "checkout", "main")
+    commit(repo, "shared.txt", "upstream\n")
+    git(repo, "checkout", "feature")
+    assert git(repo, "merge", "--no-ff", "main", check=False).returncode != 0
+    resolved = commit(repo, "shared.txt", "resolved\n")
+    git(repo, "checkout", "main")
+    base = commit(repo, "later.txt", "later upstream\n")
+    git(repo, "checkout", "feature")
+
+    result = prepare(repo, base)
+    assert result.returncode == 0, result.stderr
+    git(repo, "merge-base", "--is-ancestor", resolved, "HEAD")
+    git(repo, "merge-base", "--is-ancestor", base, "HEAD")
+    assert (repo / "shared.txt").read_text() == "resolved\n"
+    assert (repo / "later.txt").read_text() == "later upstream\n"
+
+
+def test_unresolved_merge_conflict_still_fails(repo):
     git(repo, "checkout", "-b", "feature")
     commit(repo, "shared.txt", "feature\n")
     git(repo, "checkout", "main")
