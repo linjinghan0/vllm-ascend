@@ -594,32 +594,44 @@ def test_save_completion_protects_bytes_before_physical_block_reuse(byte_pooling
     write_entered = threading.Event()
     release_write = threading.Event()
     save_wait_entered = threading.Event()
-    producer_finished = threading.Event()
+    next_step_finished = threading.Event()
     failures = []
     real_put = session.backend.put
     real_join = session.pool.kv_send_thread.request_queue.join
+    real_wait = session.pool.wait_for_previous_save
 
     def delayed_put(*args):
         write_entered.set()
         assert release_write.wait(15), "test did not release the paused store write"
         return real_put(*args)
 
-    def observed_join():
-        save_wait_entered.set()
-        return real_join()
+    def observed_wait():
+        if session.pool._previous_save_batch is not None:
+            save_wait_entered.set()
+        return real_wait()
 
     monkeypatch.setattr(session.backend, "put", delayed_put)
-    monkeypatch.setattr(session.pool.kv_send_thread.request_queue, "join", observed_join)
+    monkeypatch.setattr(session.pool, "wait_for_previous_save", observed_wait)
     producer = session.new_request("fence-producer", list(range(128)))
     session.scheduler.add_request(producer)
     first_output = session.scheduler.schedule()
     old_block = session.block_ids(producer)[0]
+    saved_views = [
+        (view, session.expected_bytes(producer, index, name, plane, view.shape))
+        for index, name, plane, view in session.block_views(producer)
+    ]
     consumer = session.new_request("reuse-writer", list(range(1000, 1128)))
 
     def save_producer():
         try:
             session.execute(first_output, producer)
-            producer_finished.set()
+            # Full-attention pages can be reassigned after request cleanup.
+            # The next forward must fence the old save before writing them.
+            session.scheduler.add_request(consumer)
+            output = session.scheduler.schedule()
+            assert session.block_ids(consumer)[0] == old_block
+            session.execute(output, consumer)
+            next_step_finished.set()
         except BaseException as exc:
             failures.append(exc)
 
@@ -627,12 +639,16 @@ def test_save_completion_protects_bytes_before_physical_block_reuse(byte_pooling
     thread.start()
     try:
         assert write_entered.wait(5)
-        # Mainline now drains saves before returning from wait_for_save, rather
-        # than deferring completion until the next request's preemption hook.
-        assert save_wait_entered.wait(5), "save completion did not reach the queue drain"
-        assert not producer_finished.is_set()
-        assert producer.request_id in session.scheduler.requests
-        session.assert_loaded(producer, 128)
+        assert save_wait_entered.wait(5), "next forward did not reach the save-batch fence"
+        assert not next_step_finished.is_set()
+        assert producer.request_id not in session.scheduler.requests
+        assert consumer.request_id in session.scheduler.requests
+        # The consumer owns the same page, but its forward is fenced until
+        # the paused store write has consumed the producer's original bytes.
+        assert session.block_ids(consumer)[0] == old_block
+        for view, expected in saved_views:
+            assert torch.equal(view, expected)
+        session.assert_padding()
     finally:
         release_write.set()
         # Drain even on assertion failure so a regressed producer cannot leave
@@ -641,14 +657,8 @@ def test_save_completion_protects_bytes_before_physical_block_reuse(byte_pooling
         thread.join(timeout=15)
     assert not thread.is_alive()
     assert not failures
-    assert producer_finished.is_set()
+    assert next_step_finished.is_set()
     assert producer.request_id not in session.scheduler.requests
-    # Two blocks include the reserved null block, forcing the unrelated
-    # consumer to reuse the single usable page after the save has completed.
-    session.scheduler.add_request(consumer)
-    output = session.scheduler.schedule()
-    assert session.block_ids(consumer)[0] == old_block
-    session.execute(output, consumer)
     assert consumer.request_id not in session.scheduler.requests
     session.execute(session.scheduler.schedule())
     session.clear_local_cache()
